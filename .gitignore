@@ -1,0 +1,14 @@
+# Deployment-specific values — copy example.tfvars and fill in your own
+terraform/*.tfvars
+!terraform/example.tfvars
+
+# Python config with real account/VPC/user values
+python/config.json
+
+# Terraform state
+terraform/.terraform/
+terraform/*.tfstate
+terraform/*.tfstate.backup
+terraform/.terraform.lock.hcl
+
+.DS_Store
