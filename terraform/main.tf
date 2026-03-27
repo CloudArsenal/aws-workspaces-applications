@@ -16,11 +16,11 @@ provider "aws" {
   profile = var.aws_profile != "" ? var.aws_profile : null
 }
 
-# ── Locals — all resource names derived from var.project ──────────────────────
+# ── Locals ────────────────────────────────────────────────────────────────────
 locals {
-  mode_suffix  = var.stream_view == "DESKTOP" ? "-desktop" : ""
-  fleet_name   = "${var.project}-fleet${local.mode_suffix}"
-  stack_name   = "${var.project}-stack${local.mode_suffix}"
+  deploy_app     = contains(["APP", "BOTH"], var.mode)
+  deploy_desktop = contains(["DESKTOP", "BOTH"], var.mode)
+
   fleet_sg     = "${var.project}-appstream-fleet-sg"
   endpoint_sg  = "${var.project}-appstream-endpoint-sg"
   builder_name = "${var.project}-image-builder"
@@ -41,7 +41,12 @@ data "aws_ami" "amazon_linux_2" {
   }
 }
 
-# ── Security Group — AppStream Fleet ─────────────────────────────────────────
+# ═════════════════════════════════════════════════════════════════════════════
+# PHASE 1 — Shared infrastructure (always deployed, shared by APP and DESKTOP)
+# ═════════════════════════════════════════════════════════════════════════════
+
+# ── Security Group — AppStream Fleet ──────────────────────────────────────────
+# Shared by both APP and DESKTOP fleets — same outbound rules, same VPC
 resource "aws_security_group" "appstream_sg" {
   name        = local.fleet_sg
   description = "AppStream fleet — outbound to app servers and VPC endpoints"
@@ -96,7 +101,7 @@ resource "aws_security_group" "endpoint_sg" {
   tags = merge(local.tags, { Name = local.endpoint_sg })
 }
 
-# ── Security Group — Test EC2 (PoC only) ─────────────────────────────────────
+# ── Security Group — Test EC2 (PoC only) ──────────────────────────────────────
 resource "aws_security_group" "test_ec2_sg" {
   name        = "${var.project}-test-ec2-sg"
   description = "Allow SSH and HTTP from AppStream instances only"
@@ -126,7 +131,7 @@ resource "aws_security_group" "test_ec2_sg" {
   tags = merge(local.tags, { Name = "${var.project}-test-ec2-sg" })
 }
 
-# ── Test EC2 — nginx + SSH (PoC only) ────────────────────────────────────────
+# ── Test EC2 — nginx + SSH (PoC connectivity validation) ──────────────────────
 resource "aws_instance" "test_ec2" {
   ami                    = data.aws_ami.amazon_linux_2.id
   instance_type          = "t3.micro"
@@ -197,10 +202,11 @@ resource "time_sleep" "iam_propagation" {
   create_duration = "20s"
 }
 
-# ── AppStream Image Builder ───────────────────────────────────────────────────
+# ── AppStream Image Builder ────────────────────────────────────────────────────
 # MANUAL STEP after this reaches RUNNING:
 #   Console → WorkSpaces Applications → Image Builders → Connect
 #   Install apps → Image Assistant → name: var.appstream_custom_image → Create Image
+#   Same image is used by both APP and DESKTOP fleets
 resource "aws_appstream_image_builder" "poc_builder" {
   name                           = local.builder_name
   instance_type                  = var.instance_type
@@ -217,15 +223,19 @@ resource "aws_appstream_image_builder" "poc_builder" {
   tags = merge(local.tags, { Name = local.builder_name })
 }
 
-# ── AppStream Fleet ───────────────────────────────────────────────────────────
-# stream_view = APP  → individual app windows  → fleet name: {project}-fleet
-# stream_view = DESKTOP → full Windows desktop → fleet name: {project}-fleet-desktop
-resource "aws_appstream_fleet" "poc_fleet" {
-  name          = local.fleet_name
+# ═════════════════════════════════════════════════════════════════════════════
+# PHASE 2 — APP Fleet + Stack
+# Deployed when mode = "APP" or "BOTH"
+# Fleet name: {project}-fleet
+# ═════════════════════════════════════════════════════════════════════════════
+
+resource "aws_appstream_fleet" "poc_fleet_app" {
+  count         = local.deploy_app ? 1 : 0
+  name          = "${var.project}-fleet"
   instance_type = var.instance_type
   fleet_type    = "ON_DEMAND"
   image_name    = var.appstream_custom_image
-  stream_view   = var.stream_view
+  stream_view   = "APP"
 
   compute_capacity {
     desired_instances = var.desired_instances
@@ -240,14 +250,14 @@ resource "aws_appstream_fleet" "poc_fleet" {
   disconnect_timeout_in_seconds  = var.disconnect_timeout
   enable_default_internet_access = false
 
-  tags = merge(local.tags, { Name = local.fleet_name })
+  tags = merge(local.tags, { Name = "${var.project}-fleet" })
 }
 
-# ── AppStream Stack ───────────────────────────────────────────────────────────
-resource "aws_appstream_stack" "poc_stack" {
-  name         = local.stack_name
-  display_name = "${var.project} Training Lab (${var.stream_view})"
-  description  = "${var.project} remote training — ${var.stream_view} mode"
+resource "aws_appstream_stack" "poc_stack_app" {
+  count        = local.deploy_app ? 1 : 0
+  name         = "${var.project}-stack"
+  display_name = "${var.project} Training Lab (APP)"
+  description  = "${var.project} remote training — APP mode"
 
   user_settings {
     action     = "CLIPBOARD_COPY_FROM_LOCAL_DEVICE"
@@ -270,13 +280,80 @@ resource "aws_appstream_stack" "poc_stack" {
     permission = "DISABLED"
   }
 
-  tags = merge(local.tags, { Name = local.stack_name })
+  tags = merge(local.tags, { Name = "${var.project}-stack" })
 }
 
-# ── Fleet ↔ Stack Association ─────────────────────────────────────────────────
-resource "aws_appstream_fleet_stack_association" "poc" {
-  fleet_name = aws_appstream_fleet.poc_fleet.name
-  stack_name = aws_appstream_stack.poc_stack.name
+resource "aws_appstream_fleet_stack_association" "poc_app" {
+  count      = local.deploy_app ? 1 : 0
+  fleet_name = aws_appstream_fleet.poc_fleet_app[0].name
+  stack_name = aws_appstream_stack.poc_stack_app[0].name
+}
+
+# ═════════════════════════════════════════════════════════════════════════════
+# PHASE 2 — DESKTOP Fleet + Stack
+# Deployed when mode = "DESKTOP" or "BOTH"
+# Fleet name: {project}-fleet-desktop
+# Same image as APP — stream_view on the fleet controls what users see
+# ═════════════════════════════════════════════════════════════════════════════
+
+resource "aws_appstream_fleet" "poc_fleet_desktop" {
+  count         = local.deploy_desktop ? 1 : 0
+  name          = "${var.project}-fleet-desktop"
+  instance_type = var.instance_type
+  fleet_type    = "ON_DEMAND"
+  image_name    = var.appstream_custom_image
+  stream_view   = "DESKTOP"
+
+  compute_capacity {
+    desired_instances = var.desired_instances
+  }
+
+  vpc_config {
+    subnet_ids         = [var.private_subnet_id]
+    security_group_ids = [aws_security_group.appstream_sg.id]
+  }
+
+  max_user_duration_in_seconds   = var.max_user_duration
+  disconnect_timeout_in_seconds  = var.disconnect_timeout
+  enable_default_internet_access = false
+
+  tags = merge(local.tags, { Name = "${var.project}-fleet-desktop" })
+}
+
+resource "aws_appstream_stack" "poc_stack_desktop" {
+  count        = local.deploy_desktop ? 1 : 0
+  name         = "${var.project}-stack-desktop"
+  display_name = "${var.project} Training Lab (DESKTOP)"
+  description  = "${var.project} remote training — DESKTOP mode"
+
+  user_settings {
+    action     = "CLIPBOARD_COPY_FROM_LOCAL_DEVICE"
+    permission = "ENABLED"
+  }
+  user_settings {
+    action     = "CLIPBOARD_COPY_TO_LOCAL_DEVICE"
+    permission = "ENABLED"
+  }
+  user_settings {
+    action     = "FILE_UPLOAD"
+    permission = "DISABLED"
+  }
+  user_settings {
+    action     = "FILE_DOWNLOAD"
+    permission = "DISABLED"
+  }
+  user_settings {
+    action     = "PRINTING_TO_LOCAL_DEVICE"
+    permission = "DISABLED"
+  }
+
+  tags = merge(local.tags, { Name = "${var.project}-stack-desktop" })
+}
+
+resource "aws_appstream_fleet_stack_association" "poc_desktop" {
+  count      = local.deploy_desktop ? 1 : 0
+  fleet_name = aws_appstream_fleet.poc_fleet_desktop[0].name
+  stack_name = aws_appstream_stack.poc_stack_desktop[0].name
 }
 
 # ── AppStream Test User ───────────────────────────────────────────────────────
@@ -287,9 +364,18 @@ resource "aws_appstream_user" "test_user" {
   last_name           = "User"
 }
 
-resource "aws_appstream_user_stack_association" "test_user" {
+resource "aws_appstream_user_stack_association" "test_user_app" {
+  count               = local.deploy_app ? 1 : 0
   authentication_type = "USERPOOL"
-  stack_name          = aws_appstream_stack.poc_stack.name
+  stack_name          = aws_appstream_stack.poc_stack_app[0].name
+  user_name           = var.test_user_email
+  depends_on          = [aws_appstream_user.test_user]
+}
+
+resource "aws_appstream_user_stack_association" "test_user_desktop" {
+  count               = local.deploy_desktop ? 1 : 0
+  authentication_type = "USERPOOL"
+  stack_name          = aws_appstream_stack.poc_stack_desktop[0].name
   user_name           = var.test_user_email
   depends_on          = [aws_appstream_user.test_user]
 }

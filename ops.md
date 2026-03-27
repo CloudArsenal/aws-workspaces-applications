@@ -1,8 +1,38 @@
 # AppStream — Ops Runbook
 
-**Script:** `python/manage_training.py` — reads config from `python/config.json`
-**Deploy:** Terraform — see `README.md` for full deploy commands
+**Deploy script:** `python/deploy_appstream.py` — provisions all AWS infrastructure (SGs, VPC endpoints, Image Builder, Fleet, Stack)
+**Management script:** `python/manage_training.py` — day-to-day user and URL management
+**Config:** `python/config.json` — all parameters (account, VPC, subnets, project name)
 **Setup:** `pip install -r python/requirements.txt`
+
+---
+
+## Deployment (Python — Recommended)
+
+```bash
+# Phase 1 — Security groups + VPC endpoints + Image Builder
+python deploy_appstream.py --phase1
+
+# (Manual step — connect to Image Builder, install apps, create image)
+
+# Phase 2 — Fleet + Stack (APP mode, default)
+python deploy_appstream.py --phase2
+
+# Phase 2 — DESKTOP mode (runs in parallel, keeps APP stack intact)
+python deploy_appstream.py --phase2 --stream-view DESKTOP
+
+# Check all resource states
+python deploy_appstream.py --status
+
+# Teardown everything
+python deploy_appstream.py --teardown
+
+# Teardown desktop fleet only
+python deploy_appstream.py --teardown --stream-view DESKTOP
+
+# Use alternate config (multi-customer)
+python deploy_appstream.py --phase1 --config config-customer2.json
+```
 
 ---
 

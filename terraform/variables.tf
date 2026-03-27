@@ -6,6 +6,7 @@
 ##   vpc_id            = "vpc-xxxxxxxx"
 ##   private_subnet_id = "subnet-xxxxxxxx"
 ##   vpc_cidr          = "10.x.x.x/xx"
+##   mode              = "APP"          # or DESKTOP or BOTH
 ##
 ## Deploy: terraform apply -var-file=customer2.tfvars
 
@@ -41,21 +42,29 @@ variable "appstream_base_image" {
 }
 
 variable "appstream_custom_image" {
-  description = "Custom image built from Image Builder after manual app install"
+  description = "Custom image built from Image Builder after manual app install. Used by both APP and DESKTOP fleets."
   default     = "your-project-image"
 }
 
-variable "stream_view" {
-  description = "APP = individual app windows | DESKTOP = full Windows desktop. DESKTOP adds '-desktop' suffix to fleet/stack names so both can coexist."
-  default     = "APP"
+variable "mode" {
+  description = <<-EOT
+    Streaming mode to deploy:
+      APP     — individual app windows only
+      DESKTOP — full Windows desktop only
+      BOTH    — APP and DESKTOP fleets side by side (same image, same SGs)
+
+    Changing APP → BOTH adds DESKTOP resources without touching the APP fleet.
+    Changing DESKTOP → BOTH adds APP resources without touching the DESKTOP fleet.
+  EOT
+  default = "APP"
   validation {
-    condition     = contains(["APP", "DESKTOP"], var.stream_view)
-    error_message = "stream_view must be APP or DESKTOP."
+    condition     = contains(["APP", "DESKTOP", "BOTH"], var.mode)
+    error_message = "mode must be APP, DESKTOP, or BOTH."
   }
 }
 
 variable "desired_instances" {
-  description = "Number of concurrent streaming instances"
+  description = "Number of concurrent streaming instances per fleet"
   default     = 1
 }
 
